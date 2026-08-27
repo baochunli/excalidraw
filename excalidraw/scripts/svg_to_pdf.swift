@@ -1,0 +1,91 @@
+import AppKit
+import PDFKit
+
+// Usage: svg_to_pdf.swift INPUT.(svg|pdf) OUTPUT.pdf [TARGET_WIDTH_PT]
+//
+// Converts an SVG to PDF via Quartz, or rescales an existing PDF (every
+// page), optionally to a target page width in big points -- useful when a
+// figure must be committed at its true placed size so \includegraphics
+// never rescales content. PDF input is drawn via CGPDFPage, so vector
+// content stays vector.
+
+guard CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4 else {
+    fatalError("usage: svg_to_quartz_pdf.swift INPUT.(svg|pdf) OUTPUT.pdf [TARGET_WIDTH_PT]")
+}
+
+let input = URL(fileURLWithPath: CommandLine.arguments[1])
+let output = URL(fileURLWithPath: CommandLine.arguments[2])
+let targetWidth: CGFloat? = CommandLine.arguments.count == 4
+    ? CGFloat(Double(CommandLine.arguments[3])!) : nil
+
+let pdfData = NSMutableData()
+
+func pageSize(natural: NSSize) -> NSSize {
+    guard let tw = targetWidth else { return natural }
+    let scale = tw / natural.width
+    return NSSize(width: tw, height: natural.height * scale)
+}
+
+if input.pathExtension.lowercased() == "pdf" {
+    guard let doc = CGPDFDocument(input as CFURL), doc.numberOfPages > 0 else {
+        fatalError("could not load PDF")
+    }
+    let firstBox = doc.page(at: 1)!.getBoxRect(.mediaBox)
+    let size = pageSize(natural: NSSize(width: firstBox.width, height: firstBox.height))
+    var mediaBox = CGRect(origin: .zero, size: size)
+    guard let consumer = CGDataConsumer(data: pdfData as CFMutableData),
+          let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+        fatalError("could not create PDF context")
+    }
+    for pageIndex in 1...doc.numberOfPages {
+        guard let page = doc.page(at: pageIndex) else { continue }
+        let box = page.getBoxRect(.mediaBox)
+        let pageOut = pageSize(natural: NSSize(width: box.width, height: box.height))
+        var pageBox = CGRect(origin: .zero, size: pageOut)
+        let info = [kCGPDFContextMediaBox as String: NSData(
+            bytes: &pageBox, length: MemoryLayout<CGRect>.size)]
+        context.beginPDFPage(info as CFDictionary)
+        context.saveGState()
+        let scale = pageOut.width / box.width
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -box.origin.x, y: -box.origin.y)
+        context.drawPDFPage(page)
+        context.restoreGState()
+        context.endPDFPage()
+    }
+    context.closePDF()
+} else {
+    guard let image = NSImage(contentsOf: input) else {
+        fatalError("could not load SVG")
+    }
+    let pointsPerPixel = 72.0 / 96.0
+    let natural = NSSize(
+        width: image.size.width * pointsPerPixel,
+        height: image.size.height * pointsPerPixel
+    )
+    let size = pageSize(natural: natural)
+    var mediaBox = CGRect(origin: .zero, size: size)
+    guard let consumer = CGDataConsumer(data: pdfData as CFMutableData),
+          let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+        fatalError("could not create PDF context")
+    }
+    context.beginPDFPage(nil)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    image.draw(
+        in: mediaBox,
+        from: NSRect(origin: .zero, size: image.size),
+        operation: .sourceOver,
+        fraction: 1
+    )
+    NSGraphicsContext.restoreGraphicsState()
+    context.endPDFPage()
+    context.closePDF()
+}
+
+// PDFKit normalizes Quartz's unused xref entries when it serializes the final
+// document. This keeps the generated PDF clean under strict validators.
+guard let document = PDFDocument(data: pdfData as Data),
+      document.write(to: output) else {
+    fatalError("could not write PDF")
+}

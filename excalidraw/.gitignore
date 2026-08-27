@@ -1,0 +1,4 @@
+.node-cache/
+__pycache__/
+*.svg
+*.pdf
