@@ -15,12 +15,39 @@ guard CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4 else 
 
 let input = URL(fileURLWithPath: CommandLine.arguments[1])
 let output = URL(fileURLWithPath: CommandLine.arguments[2])
-let targetWidth: CGFloat? = CommandLine.arguments.count == 4
-    ? CGFloat(Double(CommandLine.arguments[3])!) : nil
+var outputIsDir: ObjCBool = false
+if FileManager.default.fileExists(atPath: output.path, isDirectory: &outputIsDir),
+   outputIsDir.boolValue {
+    fatalError("OUTPUT is an existing directory; refusing to replace it")
+}
+if input.resolvingSymlinksInPath().standardizedFileURL.path ==
+   output.resolvingSymlinksInPath().standardizedFileURL.path {
+    fatalError("INPUT and OUTPUT are the same path; refusing to overwrite the source")
+}
+// Remove any previous output now: a failed conversion must not leave a
+// stale PDF behind.
+if FileManager.default.fileExists(atPath: output.path) {
+    do { try FileManager.default.removeItem(at: output) } catch {
+        fatalError("could not remove existing OUTPUT (\(error)); " +
+                   "a stale PDF would survive a failed conversion")
+    }
+}
+let targetWidth: CGFloat? = {
+    guard CommandLine.arguments.count == 4 else { return nil }
+    guard let value = Double(CommandLine.arguments[3]),
+          value.isFinite, value > 0 else {
+        fatalError("TARGET_WIDTH_PT must be a positive finite number")
+    }
+    return CGFloat(value)
+}()
 
 let pdfData = NSMutableData()
 
 func pageSize(natural: NSSize) -> NSSize {
+    guard natural.width > 0, natural.height > 0 else {
+        fatalError("source page has nonpositive size " +
+                   "(\(natural.width) x \(natural.height))")
+    }
     guard let tw = targetWidth else { return natural }
     let scale = tw / natural.width
     return NSSize(width: tw, height: natural.height * scale)
@@ -30,8 +57,16 @@ if input.pathExtension.lowercased() == "pdf" {
     guard let doc = CGPDFDocument(input as CFURL), doc.numberOfPages > 0 else {
         fatalError("could not load PDF")
     }
-    let firstBox = doc.page(at: 1)!.getBoxRect(.mediaBox)
-    let size = pageSize(natural: NSSize(width: firstBox.width, height: firstBox.height))
+    // The visible size honors the page's CropBox (what viewers show)
+    // and its /Rotate entry (90/270 swap axes).
+    func displaySize(of page: CGPDFPage) -> NSSize {
+        let box = page.getBoxRect(.cropBox)
+        let rot = ((Int(page.rotationAngle) % 360) + 360) % 360
+        return rot == 90 || rot == 270
+            ? NSSize(width: box.height, height: box.width)
+            : NSSize(width: box.width, height: box.height)
+    }
+    let size = pageSize(natural: displaySize(of: doc.page(at: 1)!))
     var mediaBox = CGRect(origin: .zero, size: size)
     guard let consumer = CGDataConsumer(data: pdfData as CFMutableData),
           let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
@@ -39,16 +74,16 @@ if input.pathExtension.lowercased() == "pdf" {
     }
     for pageIndex in 1...doc.numberOfPages {
         guard let page = doc.page(at: pageIndex) else { continue }
-        let box = page.getBoxRect(.mediaBox)
-        let pageOut = pageSize(natural: NSSize(width: box.width, height: box.height))
+        let pageOut = pageSize(natural: displaySize(of: page))
         var pageBox = CGRect(origin: .zero, size: pageOut)
         let info = [kCGPDFContextMediaBox as String: NSData(
             bytes: &pageBox, length: MemoryLayout<CGRect>.size)]
         context.beginPDFPage(info as CFDictionary)
         context.saveGState()
-        let scale = pageOut.width / box.width
-        context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: -box.origin.x, y: -box.origin.y)
+        // getDrawingTransform applies the page's /Rotate for us.
+        let transform = page.getDrawingTransform(
+            .cropBox, rect: pageBox, rotate: 0, preserveAspectRatio: true)
+        context.concatenate(transform)
         context.drawPDFPage(page)
         context.restoreGState()
         context.endPDFPage()
@@ -57,6 +92,9 @@ if input.pathExtension.lowercased() == "pdf" {
 } else {
     guard let image = NSImage(contentsOf: input) else {
         fatalError("could not load SVG")
+    }
+    guard image.size.width > 0, image.size.height > 0 else {
+        fatalError("SVG has zero size; refusing to emit a blank page")
     }
     let pointsPerPixel = 72.0 / 96.0
     let natural = NSSize(

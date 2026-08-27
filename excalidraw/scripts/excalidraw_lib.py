@@ -16,25 +16,46 @@ Quick use:
 
 Round trip: open an app-saved file with load(), which registers every
 existing element and group id so helper-made additions never collide.
-Append with the helpers, then write back with
-save(path, doc["elements"], files=doc.get("files"),
-appState=doc.get("appState")) so images and app state survive.
+Edit doc["elements"] in place or append with the helpers, then write
+back with save(path, doc=doc), which preserves the document's source,
+images, app state, and any unrecognized top-level fields.
 
 Fonts: FONT_FAMILY 1 = Virgil (hand-drawn; right when the file lives on
-excalidraw.com). Set excalidraw_lib.FONT_FAMILY = 2 (Helvetica) for
-diagrams rendered headlessly to SVG/PDF -- Virgil is not installed outside
-the app and falls back unpredictably; the full code table (5 Excalifont,
+excalidraw.com). Set excalidraw_lib.FONT_FAMILY = 2 (Helvetica) when the
+deliverable is a PDF: the headless SVG embeds the app's own fonts, but
+the SVG->PDF conversion substitutes system fonts, and Helvetica is the
+one that survives it unchanged; the full code table (5 Excalifont,
 3 Cascadia code, ...) is in references/schema.md. ROUGHNESS: 1 = sketchy strokes
 (app default), 0 = tight single strokes (better for print).
 """
 
 import json
+import math
+import os
+import random
+import tempfile
+import time
 
-FONT_FAMILY = 1   # 1 Virgil (app look) | 2 Helvetica (deterministic renders)
+FONT_FAMILY = 1   # 1 Virgil (app look) | 2 Helvetica (best for print PDFs)
+BINDABLE = {"rectangle", "diamond", "ellipse", "image", "iframe",
+            "embeddable", "frame", "magicframe", "text"}
+# Per-family line heights from the app's font metadata.
+LINE_HEIGHTS = {1: 1.25, 2: 1.15, 3: 1.2, 5: 1.25, 6: 1.35, 7: 1.15,
+                8: 1.25, 9: 1.15}
+
+
+def _line_height():
+    return LINE_HEIGHTS.get(FONT_FAMILY, 1.25)
 ROUGHNESS = 1     # 1 sketchy | 0 tight
 UPDATED = 1724500000000
 _seq = 0
-_used = set()     # every element/group id seen or minted in this process
+_used = set()   # every element/group id seen or minted in this process
+# Element provenance lives ON each dict (stripped by save(), never read
+# from files), not in id-keyed globals: an unrelated document sharing an
+# id must not alter another in-memory element's state.
+#   __xl_fresh__: authored here, not yet persisted (no metadata bumps)
+#   __xl_own__:   authored here and persisted (deterministic bumps)
+_FRESH, _OWN = "__xl_fresh__", "__xl_own__"
 
 
 def _register(elements):
@@ -55,11 +76,66 @@ def _fresh(prefix):
             return cand
 
 
+def _touch(el):
+    """Bump reconciliation metadata (version, versionNonce, updated) on a
+    persisted element we mutate; fresh not-yet-saved elements are left
+    alone. Elements THIS process authored get deterministic bumps (so a
+    generator that saves between sections still emits diffable output);
+    elements authored elsewhere get a RANDOM nonce — it is the
+    collaboration tie-breaker, and two independent processes editing the
+    same element must not agree on it."""
+    global _seq
+    if el.get(_FRESH):
+        return
+    el["version"] = (el.get("version") or 0) + 1
+    if el.get(_OWN):
+        _seq += 1
+        if el.get("versionNonce") == 2000 + _seq:
+            _seq += 1
+        el["versionNonce"] = 2000 + _seq
+        el["updated"] = UPDATED
+    else:
+        nonce = random.randint(1, 2 ** 31 - 1)
+        if nonce == el.get("versionNonce"):
+            nonce += 1
+        el["versionNonce"] = nonce
+        el["updated"] = int(time.time() * 1000)
+
+
+def _rebuild_bound(elements, shape):
+    """Reconstruct a nulled boundElements list from the document itself
+    (labels via containerId, arrows via their bindings)."""
+    sid = shape.get("id")
+    out = []
+    for el in elements:
+        if el.get("isDeleted"):
+            continue
+        if el.get("type") == "text" and el.get("containerId") == sid:
+            out.append({"id": el["id"], "type": "text"})
+        elif el.get("type") == "arrow":
+            for bnd in (el.get("startBinding"), el.get("endBinding")):
+                if bnd and bnd.get("elementId") == sid:
+                    out.append({"id": el["id"], "type": "arrow"})
+                    break
+    return out
+
+
+def _norm_points(x, y, points):
+    """Shift so the first point is [0, 0] (the app normalizes any linear
+    element whose first point is nonzero; emitting it pre-normalized
+    keeps the JSON app-native)."""
+    px, py = points[0]
+    if px or py:
+        points = [[qx - px, qy - py] for qx, qy in points]
+        x, y = x + px, y + py
+    return x, y, points
+
+
 def _text_bounds(s, size):
-    "Estimated bounds (0.6 em/char, 1.25 line height); multiline-aware."
+    "Estimated bounds (0.6 em/char, family line height); multiline-aware."
     lines = s.split("\n")
     w = round(max(max(len(ln) for ln in lines), 1) * size * 0.6)
-    h = round(len(lines) * size * 1.25)
+    h = round(len(lines) * size * _line_height())
     return w, h
 
 
@@ -87,6 +163,7 @@ def _base(kind, x, y, w, h, **kw):
         "updated": UPDATED,
         "link": None,
         "locked": False,
+        _FRESH: True,
     }
     el.update(kw)
     return el
@@ -103,7 +180,7 @@ def _shape(kind, elements, x, y, w, h, label, size, bg, stroke_style, stroke):
                   roundness=None,
                   text=label, originalText=label, fontSize=size,
                   fontFamily=FONT_FAMILY, textAlign="center",
-                  verticalAlign="middle", lineHeight=1.25,
+                  verticalAlign="middle", lineHeight=_line_height(),
                   containerId=r["id"], autoResize=True)
         r["boundElements"].append({"id": t["id"], "type": "text"})
         elements.append(t)
@@ -131,6 +208,7 @@ def diamond(elements, x, y, w, h, label=None, size=20, bg="transparent",
 def line(elements, x, y, points, stroke="#1e1e1e", stroke_style="solid"):
     "Unbound polyline; end the points at [0, 0] to close the shape."
     _register(elements)
+    x, y, points = _norm_points(x, y, points)
     ln = _base("line", x, y,
                max(p[0] for p in points) - min(p[0] for p in points),
                max(p[1] for p in points) - min(p[1] for p in points),
@@ -151,6 +229,7 @@ def frame(elements, x, y, w, h, name, members=()):
     unrelated elements added after them).
     """
     _register(elements)
+    members = list(members)
     f = _base("frame", x, y, w, h, name=name, roundness=None)
     block, block_ids = [], set()
 
@@ -161,36 +240,193 @@ def frame(elements, x, y, w, h, name, members=()):
 
     by_id = {el.get("id"): el for el in elements}
     for m in members:
+        if not any(el is m for el in elements):
+            raise ValueError(
+                "frame members must be the very objects present in the "
+                "target elements list (copies or foreign elements dangle)")
+    for m in members:
+        if m.get("boundElements") is None:
+            m["boundElements"] = _rebuild_bound(elements, m)
         m["frameId"] = f["id"]
+        _touch(m)
         take(m)
         for be in m.get("boundElements") or ():
             bound = by_id.get(be.get("id"))
             if bound is not None and be.get("type") == "text":
                 bound["frameId"] = f["id"]
+                _touch(bound)
                 take(bound)
-    elements[:] = [el for el in elements if el["id"] not in block_ids]
-    elements.extend(block)
+    # Move the block in DOCUMENT order (not member-argument order): the
+    # existing z-order among members is human-authored state.
+    keep = [el for el in elements if el["id"] not in block_ids]
+    moved = [el for el in elements if el["id"] in block_ids]
+    elements[:] = keep + moved
     elements.append(f)
+    # Reordering invalidates app-written fractional z-order indices;
+    # clear them all so the app rebuilds from the new array order, and
+    # bump metadata on each element that loses one (it is a mutation).
+    if any("index" in el for el in elements):
+        for el in elements:
+            if "index" in el:
+                del el["index"]
+                _touch(el)
     return f
 
 
-def group(*members):
+def group(elements, *members):
     """Group elements so the app selects and moves them together.
 
-    When nesting, create the INNERMOST group first: groupIds must run
-    innermost -> outermost and each call appends at the end.
+    Takes the containing elements list first (like every helper) so the
+    fresh group id can never collide with one introduced by raw JSON
+    edits elsewhere in the document. When nesting, create the INNERMOST
+    group first: groupIds must run innermost -> outermost and each call
+    appends at the end.
     """
-    _register(members)
-    gid = _fresh("g")
+    _register(elements)
     for m in members:
-        m["groupIds"] = (m.get("groupIds") or []) + [gid]
+        if not any(e is m for e in elements):
+            raise ValueError(
+                "group members must be the very objects present in the "
+                "target elements list (copies or foreign elements dangle)")
+    gid = _fresh("g")
+    uniq = []
+    for m in members:
+        if not any(m is u for u in uniq):
+            uniq.append(m)
+    by_id = {el.get("id"): el for el in elements}
+
+    def add_gid(el):
+        gids = el.get("groupIds") or []
+        if gid not in gids:
+            el["groupIds"] = gids + [gid]
+            _touch(el)
+
+    for m in uniq:
+        if m.get("boundElements") is None:
+            m["boundElements"] = _rebuild_bound(elements, m)
+        add_gid(m)
+        # The app includes bound label text when grouping.
+        for be in m.get("boundElements") or ():
+            if be.get("type") == "text":
+                t = by_id.get(be.get("id"))
+                if t is not None:
+                    add_gid(t)
     return gid
 
 
+def _corner_radius(el):
+    "The app's corner radius for a rounded rectangle (adaptive rules)."
+    r = el.get("roundness")
+    if not r:
+        return 0.0
+    x = min(el["width"], el["height"])
+    if r.get("type") == 3:
+        fixed = r.get("value", 32)
+        return x * 0.25 if x <= fixed / 0.25 else fixed
+    return x * 0.25
+
+
+def _seg_dist(px, py, x1, y1, x2, y2):
+    "Euclidean distance from a point to a segment."
+    vx, vy = x2 - x1, y2 - y1
+    L2 = vx * vx + vy * vy
+    u = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - x1) * vx +
+                                               (py - y1) * vy) / L2))
+    return math.hypot(px - (x1 + vx * u), py - (y1 + vy * u))
+
+
+def _diamond_outline(el):
+    """Closed polyline approximating the diamond outline. Rounded
+    diamonds (any roundness) replace each vertex with the app's cubic
+    corner curve: edge points trimmed at 25% of the edge (proportional
+    types) or at the adaptive radius (type 3), both control points at
+    the vertex."""
+    a, b = el["width"] / 2, el["height"] / 2
+    verts = [(a, 0.0), (0.0, b), (-a, 0.0), (0.0, -b)]
+    r = el.get("roundness")
+    if not r:
+        return verts + [verts[0]]
+    if r.get("type") == 3:
+        fixed = r.get("value", 32)
+        x = min(el["width"], el["height"])
+        rad = x * 0.25 if x <= fixed / 0.25 else fixed
+        f = min(rad / math.hypot(a, b), 0.5)
+    else:
+        f = 0.25
+    pts = []
+    for i in range(4):
+        V = verts[i]
+        A = verts[i - 1]
+        B = verts[(i + 1) % 4]
+        p0 = (V[0] + (A[0] - V[0]) * f, V[1] + (A[1] - V[1]) * f)
+        p3 = (V[0] + (B[0] - V[0]) * f, V[1] + (B[1] - V[1]) * f)
+        for k in range(25):
+            t = k / 24.0
+            w0, wv, w3 = (1 - t) ** 3, 3 * t * (1 - t), t ** 3
+            pts.append((w0 * p0[0] + wv * V[0] + w3 * p3[0],
+                        w0 * p0[1] + wv * V[1] + w3 * p3[1]))
+    pts.append(pts[0])
+    return pts
+
+
+def _outline_distance(el, px, py):
+    """SIGNED Euclidean distance from a point to el's outline (negative
+    inside; outside it is the same measure the app's binding uses);
+    centre-relative math per kind."""
+    a, b = el["width"] / 2, el["height"] / 2
+    x, y = px - (el["x"] + a), py - (el["y"] + b)
+    kind = el.get("type")
+    if kind == "ellipse":
+        inside = (x / a) ** 2 + (y / b) ** 2 <= 1
+        best = float("inf")
+        n = 256
+        lo, hi = 0, 0
+        for i in range(n):
+            th = i * math.tau / n
+            d = math.hypot(x - a * math.cos(th), y - b * math.sin(th))
+            if d < best:
+                best, lo, hi = d, (i - 1) * math.tau / n, (i + 1) * math.tau / n
+        for _ in range(48):
+            m1, m2 = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+            d1 = math.hypot(x - a * math.cos(m1), y - b * math.sin(m1))
+            d2 = math.hypot(x - a * math.cos(m2), y - b * math.sin(m2))
+            if d1 < d2:
+                hi = m2
+            else:
+                lo = m1
+        th = (lo + hi) / 2
+        d = math.hypot(x - a * math.cos(th), y - b * math.sin(th))
+        return -d if inside else d
+    if kind == "diamond":
+        pts = _diamond_outline(el)
+        d = min(_seg_dist(x, y, pts[i][0], pts[i][1],
+                          pts[i + 1][0], pts[i + 1][1])
+                for i in range(len(pts) - 1))
+        # Inside-ness against the actual (possibly rounded) convex
+        # outline via winding: the sharp-diamond inequality would
+        # mislabel the corner slivers outside the rounded curve.
+        pos = neg = False
+        for i in range(len(pts) - 1):
+            cr = ((pts[i + 1][0] - pts[i][0]) * (y - pts[i][1]) -
+                  (pts[i + 1][1] - pts[i][1]) * (x - pts[i][0]))
+            if cr > 0:
+                pos = True
+            elif cr < 0:
+                neg = True
+        return -d if not (pos and neg) else d
+    r = _corner_radius(el)
+    qx, qy = abs(x) - (a - r), abs(y) - (b - r)
+    return (math.hypot(max(qx, 0), max(qy, 0)) +
+            min(max(qx, qy), 0.0) - r)
+
+
 def _edge_point(el, toward_x, toward_y, gap):
-    """Point just outside el's boundary (by gap) toward a target, honouring
-    the outline: ellipse and diamond get their true edge, everything else
-    is clipped as a rectangle. Rotated shapes are treated as unrotated."""
+    """Point ON the centre ray whose Euclidean distance to el's OUTLINE
+    equals gap (the app stores gap as the endpoint's true outline
+    distance and keeps focus-0 endpoints on the centre ray, so this is
+    what survives a drag unchanged). Honours ellipse and diamond
+    outlines — including their vertices — and rounded rectangle
+    corners; rotated shapes are treated as unrotated."""
     a, b = el["width"] / 2, el["height"] / 2
     cx, cy = el["x"] + a, el["y"] + b
     dx, dy = toward_x - cx, toward_y - cy
@@ -199,14 +435,36 @@ def _edge_point(el, toward_x, toward_y, gap):
         return cx, cy
     kind = el.get("type")
     if kind == "ellipse":
-        t = 1 / (((dx / a) ** 2 + (dy / b) ** 2) ** 0.5)
-    elif kind == "diamond":
-        t = 1 / (abs(dx) / a + abs(dy) / b)
+        # The app updates zero-focus endpoints against an ellipse whose
+        # radii are EACH expanded by gap (not a constant-distance offset
+        # curve); emit exactly that point so it survives a drag.
+        t = 1 / (((dx / (a + gap)) ** 2 + (dy / (b + gap)) ** 2) ** 0.5)
+        return cx + dx * t, cy + dy * t
+    if kind == "diamond":
+        t0 = 1 / (abs(dx) / a + abs(dy) / b)
     else:
         tx = a / abs(dx) if dx else float("inf")
         ty = b / abs(dy) if dy else float("inf")
-        t = min(tx, ty)
-    t += gap / dist
+        t0 = min(tx, ty)
+    # Bisect along the ray for signed outline distance == gap. The lower
+    # bound is the CENTRE (distance negative), never the bounding-box
+    # intercept: on a rounded rectangle's corner that intercept already
+    # sits outside the rounded outline, and an outward-only search would
+    # overshoot the gap. Signed distance is monotone along a centre ray
+    # of a convex outline, so the bisection is exact. The growth step has
+    # a 1px floor so gap=0 (valid: endpoint on the outline) terminates.
+    step = 2.0 * max(gap, 1.0) / dist
+    hi = t0 + step
+    while _outline_distance(el, cx + dx * hi, cy + dy * hi) < gap:
+        hi += step
+    lo = 0.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if _outline_distance(el, cx + dx * mid, cy + dy * mid) < gap:
+            lo = mid
+        else:
+            hi = mid
+    t = (lo + hi) / 2
     return cx + dx * t, cy + dy * t
 
 
@@ -221,18 +479,45 @@ def arrow(elements, x=None, y=None, points=None, start=None, end=None,
     end must be different shapes.
     """
     _register(elements)
+    if gap <= 0:
+        raise ValueError("gap must be > 0 (the app reserves gap 0 for "
+                         "focus-point bindings, which relocate the "
+                         "endpoint to the focus on the first update)")
+    if (start is None) != (end is None) and (x is None or y is None):
+        raise ValueError("a one-sided bound arrow needs x= and y= for "
+                         "its free endpoint")
     if start is not None and end is not None and (
             start is end or start["id"] == end["id"]):
         raise ValueError("arrow start and end must be different shapes")
+    for shape in (start, end):
+        if shape is None:
+            continue
+        if not any(e is shape for e in elements):
+            raise ValueError(
+                "arrow start/end must be the very objects present in the "
+                "target elements list (copies or foreign elements dangle)")
+        if shape.get("isDeleted"):
+            raise ValueError("arrow cannot bind a deleted element")
+        if shape.get("type") not in BINDABLE:
+            raise ValueError("arrow cannot bind element type %r (the app "
+                             "binds only shapes, text, images, embeds, and "
+                             "frames)" % shape.get("type"))
+        if shape.get("type") == "text" and shape.get("containerId"):
+            raise ValueError("arrow cannot bind a container-bound label "
+                             "(only standalone text is bindable)")
     if start is not None or end is not None:
         c2 = (end["x"] + end["width"] / 2, end["y"] + end["height"] / 2) \
             if end else (x, y)
         c1 = (start["x"] + start["width"] / 2,
               start["y"] + start["height"] / 2) if start else (x, y)
+        if (abs(c1[0] - c2[0]) < 1e-9 and abs(c1[1] - c2[1]) < 1e-9):
+            raise ValueError("start and end share the same centre; a "
+                             "centre-ray arrow cannot be routed")
         p1 = _edge_point(start, *c2, gap) if start else (x, y)
         p2 = _edge_point(end, *c1, gap) if end else (x, y)
         x, y = p1
         points = [[0, 0], [p2[0] - p1[0], p2[1] - p1[1]]]
+    x, y, points = _norm_points(x, y, points)
     a = _base("arrow", x, y,
               max(p[0] for p in points) - min(p[0] for p in points),
               max(p[1] for p in points) - min(p[1] for p in points),
@@ -247,15 +532,19 @@ def arrow(elements, x=None, y=None, points=None, start=None, end=None,
     for shape in (start, end):
         if shape is not None:
             if shape.get("boundElements") is None:
-                shape["boundElements"] = []
+                # A nulled list must be RECONSTRUCTED from the document,
+                # not replaced with []: otherwise every pre-existing
+                # label and arrow binding stays dangling one-way.
+                shape["boundElements"] = _rebuild_bound(elements, shape)
             shape["boundElements"].append({"id": a["id"], "type": "arrow"})
+            _touch(shape)
     elements.append(a)
     if label:
         tw, th = _text_bounds(label, size)
         t = _base("text", a["x"], a["y"] - th - 2, tw, th,
                   roundness=None, text=label, originalText=label,
                   fontSize=size, fontFamily=FONT_FAMILY, textAlign="center",
-                  verticalAlign="middle", lineHeight=1.25,
+                  verticalAlign="middle", lineHeight=_line_height(),
                   containerId=a["id"], autoResize=True)
         a["boundElements"].append({"id": t["id"], "type": "text"})
         elements.append(t)
@@ -266,12 +555,15 @@ def text(elements, x, y, s, size=20, colour="#1e1e1e", align="left"):
     """Standalone text (multiline via \\n). x is the LEFT edge; to centre
     at cx, pass x = cx - len(longest_line) * size * 0.3. Widths are
     estimates (0.6 em/char): all-caps strings can run wider."""
+    if s == "":
+        raise ValueError("text cannot be empty (the app deletes empty "
+                         "text elements on load)")
     _register(elements)
     tw, th = _text_bounds(s, size)
     t = _base("text", x, y, tw, th,
               roundness=None, strokeColor=colour,
               text=s, originalText=s, fontSize=size, fontFamily=FONT_FAMILY,
-              textAlign=align, verticalAlign="top", lineHeight=1.25,
+              textAlign=align, verticalAlign="top", lineHeight=_line_height(),
               containerId=None, autoResize=True)
     elements.append(t)
     return t
@@ -281,32 +573,85 @@ def load(path):
     """Open an existing .excalidraw file for round-trip editing. Returns
     the whole document dict; every element and group id in it is
     registered so helper-made additions never collide. Edit
-    doc["elements"] in place or append with the helpers, then:
-    save(path, doc["elements"], files=doc.get("files"),
-         appState=doc.get("appState"))."""
+    doc["elements"] in place or append with the helpers, then write back
+    with save(path, doc=doc) -- the document's source, files, appState,
+    and any unrecognized top-level fields are preserved."""
     with open(path) as fh:
         doc = json.load(fh)
+    # A load is a trust boundary: files never carry provenance markers,
+    # so everything loaded is externally authored and gets full
+    # app-style metadata bumps on mutation.
     _register(doc.get("elements", []))
+    # Repair nulled boundElements NOW, for every element: the app's own
+    # restore normalizes null to [] without reconstructing arrow reverse
+    # refs, so a null that survives to the app permanently detaches its
+    # arrows. Reconstructing at the trust boundary keeps every
+    # continuation two-way even when no helper touches the shape.
+    for el in doc.get("elements", []):
+        if el.get("boundElements") is None:
+            el["boundElements"] = _rebuild_bound(doc["elements"], el)
     return doc
 
 
-def save(path, elements, background="#ffffff", source="excalidraw-skill",
-         files=None, appState=None):
-    """Write the .excalidraw envelope. Pass files= and appState= from a
-    load()ed document so image data and app state survive the round trip;
-    an appState with its own viewBackgroundColor wins over background."""
-    state = {"viewBackgroundColor": background}
-    if appState:
-        state = dict(appState)
-        state.setdefault("viewBackgroundColor", background)
-    doc = {
-        "type": "excalidraw",
-        "version": 2,
-        "source": source,
-        "elements": elements,
-        "appState": state,
-        "files": files or {},
-    }
-    with open(path, "w") as fh:
-        json.dump(doc, fh, indent=1)
+def save(path, elements=None, background="#ffffff", source=None,
+         files=None, appState=None, doc=None):
+    """Write the .excalidraw envelope.
+
+    Round trip: save(path, doc=doc) with a load()ed document preserves
+    its source, elements, files, appState, and any unrecognized
+    top-level fields; explicit arguments win over the document's values.
+    Without doc=, builds a fresh envelope. An appState carrying its own
+    viewBackgroundColor wins over background."""
+    out = dict(doc) if doc is not None else {}
+    out.setdefault("type", "excalidraw")
+    out.setdefault("version", 2)
+    if source is not None:
+        out["source"] = source
+    out.setdefault("source", "excalidraw-skill")
+    if elements is not None:
+        out["elements"] = elements
+    out.setdefault("elements", [])
+    state_src = appState if appState is not None else out.get("appState")
+    state = dict(state_src) if state_src else {}
+    state.setdefault("viewBackgroundColor", background)
+    out["appState"] = state
+    if files is not None:
+        out["files"] = files
+    out.setdefault("files", {})
+    # Provenance markers are process-memory state, never file content.
+    serial = {**out, "elements": [
+        {k: v for k, v in el.items() if k not in (_FRESH, _OWN)}
+        if (_FRESH in el or _OWN in el) else el
+        for el in out["elements"]]}
+    # Serialize fully BEFORE touching the file (a mid-dump failure must
+    # not truncate a human-edited source), reject non-finite numbers
+    # (bare NaN is invalid JSON), and swap in atomically via a per-call
+    # temp file so concurrent saves cannot interleave.
+    text = json.dumps(serial, indent=1, allow_nan=False)
+    abspath = os.path.abspath(path)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(abspath) + ".",
+                               suffix=".tmp", dir=os.path.dirname(abspath))
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        try:
+            # mkstemp creates 0600; carry over the target's mode (or the
+            # umask default for a new file) so save() never tightens it.
+            os.chmod(tmp, os.stat(abspath).st_mode & 0o7777)
+        except FileNotFoundError:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, abspath)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    # The written elements are persisted now: later mutations must bump
+    # their reconciliation metadata like any saved element's.
+    for el in out["elements"]:
+        if el.pop(_FRESH, None):
+            el[_OWN] = True
     return path

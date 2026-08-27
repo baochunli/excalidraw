@@ -59,11 +59,17 @@ JSON and obvious in a picture:
 Then Read the PDF (the Read tool renders it visually), fix, re-render ---
 repeat until it looks right. The renderer caches its npm dependencies in
 the skill directory after the first run; no browser install. It honours
-the file's `viewBackgroundColor` and skips deleted elements. Frames are
-drawn as dashed rectangles with their name above (the true frame ---
-clipping, drag-together --- exists only in the app); members outside a
-frame's bounds appear unclipped in the preview. Embeds
-(`embeddable`/`iframe`) become gray placeholder boxes showing their link.
+the file's `viewBackgroundColor` and skips deleted elements. Frames
+render natively --- true clipping, names, and frame opacity as the app
+draws them (name truncation uses approximate glyph metrics, so a long
+name's cutoff can differ slightly; drag-together remains app-only).
+Embeds (`embeddable`/`iframe`) become gray placeholder boxes showing
+their link, drawn on top of everything else — matching the app's final
+on-top rendering pass for iframe-like elements.
+It warns on stderr about anything it cannot preview faithfully ---
+unsupported element kinds, images whose `files` entry is missing,
+SVG-format image files (the PDF leg can misrender those; prefer PNG) ---
+and fails outright on an empty scene.
 
 For large diagrams, build the element list in sections (generate a
 region, render, then extend) rather than emitting one huge array blind,
@@ -77,8 +83,8 @@ saves it back over the same path; you then continue by **reading and
 editing that JSON in place** — never by regenerating, which would destroy
 the human's edits. Open with the library's `load()` (it registers every
 existing id, so helper-made additions never collide) and write back with
-`save(path, doc["elements"], files=doc.get("files"),
-appState=doc.get("appState"))` so images and app state survive. When you
+`save(path, doc=doc)`, which preserves the document's `source`, images,
+app state, and any top-level fields it doesn't recognize. When you
 move or resize a shape in JSON, also recompute the `x`/`y`/`points` of
 every arrow bound to it — bindings make arrows follow *drags in the app*,
 they do not relocate stored geometry on load. The format reference below
@@ -88,7 +94,8 @@ is what you need for in-place edits.
 
 The condensed essentials follow; `references/schema.md` covers the FULL
 format --- every element type (including freedraw, image, frame,
-embeddable), every fill and stroke style, all nine font codes, curved and
+embeddable), every fill and stroke style, all eight active font codes,
+curved and
 elbowed arrows, groups, and the files map for images.
 
 Required on every element: `type`, unique `id`, `x`, `y`, `width`,
@@ -99,14 +106,27 @@ Required on every element: `type`, unique `id`, `x`, `y`, `width`,
 a human-saved file, the fields are already there — keep `id`s and `seed`
 stable, and on each element you change bump `version`, give a fresh
 `versionNonce` (any new positive int), and refresh `updated` (epoch ms).
+The library's helpers do this automatically when they mutate a loaded
+element (binding an arrow, framing, grouping); do it by hand for fields
+you edit directly. (One deliberate exception: for elements the library
+authored and still holds in memory in the same process, it bumps
+`version` and `versionNonce` deterministically and keeps its fixed
+timestamp, so a generator that saves between sections still emits
+diffable output; anything that comes back through `load()` is treated as
+externally authored and gets full app-style metadata bumps.)
 
 Defaults: `strokeColor #1e1e1e`, `backgroundColor transparent`,
 `fillStyle solid`, `strokeWidth 2`. `roundness: {"type": 3}` gives
 rectangles rounded corners.
 
 **Shape labels use container binding.** The shape lists the text in
-`boundElements`; the text points back via `containerId` (and mirrors the
-string in `originalText`). The app recenters bound text on load.
+`boundElements`; the text points back via `containerId`, with the raw
+unwrapped string in `originalText` (the app reflows it into `text`,
+inserting soft line breaks). Stored label geometry is rendered as-is on
+load (the app re-centres it only during in-app edits) — when you move or
+resize a shape in JSON, recompute its bound label's `x`/`y` too, and
+when you rotate one, set the label's `angle` to match (the app's
+load-time repair copies the container angle; headless export does not).
 
 > **WARNING:** There is no `"label"` property on shapes. Setting one is
 > silently ignored and produces blank shapes. Always use container binding
@@ -114,18 +134,26 @@ string in `originalText`). The app recenters bound text on load.
 
 **Arrow bindings (required for round-trip).** A bound arrow follows its
 shapes when a human drags them. Straight arrows bind with
-`startBinding`/`endBinding = {"elementId", "focus": 0, "gap": 4}` and the
-bound shapes must list the arrow in their own `boundElements` (two-way).
+`startBinding`/`endBinding = {"elementId", "focus", "gap"}` — `focus` is
+the app-computed attachment eccentricity and `gap` the endpoint's actual
+distance to the target, so PRESERVE app-written values when editing;
+`focus: 0, gap: 4` is what the library writes for its center-aimed
+arrows, not a format rule. The bound shapes must list the arrow in their
+own `boundElements` (two-way).
 Do not use `fixedPoint` on straight arrows — the format reserves it for
-elbowed arrows, and files carrying it on straight arrows have failed to
-load on excalidraw.com. Place the arrow's endpoints at the shape edges;
-the library's `arrow(start=..., end=...)` computes all of this (including
-true ellipse/diamond edges).
+elbowed arrows; the app never writes it on straight arrows and ignores
+the stray field. Place each endpoint `gap` pixels OUTSIDE the shape's
+outline — the app treats `gap` as the endpoint's real distance to the
+shape, so edge-touching geometry paired with a nonzero `gap` relocates
+on the first drag; the library's `arrow(start=..., end=...)` computes
+all of this (including true ellipse/diamond edges).
 
 **Standalone text:** `x` is the LEFT edge. To centre at `cx`, use
 `x = cx - len(longest_line) * fontSize * 0.3` (widths are estimated at
 0.6 em per character; all-caps strings run wider — shorten them or leave
-slack). `textAlign` does not reposition standalone text.
+slack). `textAlign` anchors glyphs within the element's `width` box (at
+0, width/2, or width) — since generated widths are estimates, prefer
+`left` and position via `x`.
 
 **Drawing order is z-order** (first = back). Emit background zones first,
 then each shape immediately followed by its bound label, then its arrows.
@@ -133,11 +161,16 @@ then each shape immediately followed by its bound label, then its arrows.
 ## Fonts, register, and sizing
 
 - `fontFamily`: **1 = Virgil** (hand-drawn) — right when the file lives on
-  excalidraw.com, where Virgil exists. **2 = Helvetica** — use for any
-  diagram rendered headlessly to SVG/PDF: Virgil is not installed outside
-  the app and falls back unpredictably. Set `excalidraw_lib.FONT_FAMILY`
-  once per generator. Avoid emoji: headless renders have no emoji font
-  (tofu boxes), and in-app rendering depends on platform fallback.
+  excalidraw.com. **2 = Helvetica** — use when the deliverable is a PDF:
+  Helvetica is deliberately a LOCAL font (never embedded), so the SVG and
+  the macOS PDF conversion both use the installed system Helvetica and
+  agree; every other code embeds as subsetted woff2 in the SVG but is
+  substituted by system fonts in the PDF leg (and non-macOS SVG viewers
+  substitute an Arial-alike for Helvetica). Set
+  `excalidraw_lib.FONT_FAMILY` once per generator. Use emoji sparingly:
+  the macOS PDF path renders them (Apple Color Emoji fallback), but
+  non-mac SVG viewers and in-app rendering depend on each platform's
+  emoji fonts.
 - `roughness`: **1** sketchy (app default), **0** tight single strokes —
   prefer 0 for print. Module default: `excalidraw_lib.ROUGHNESS`.
 - Minimum font sizes: 16 body/labels, 20 titles, 14 only for sparing

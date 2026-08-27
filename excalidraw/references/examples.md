@@ -2,8 +2,8 @@
 
 ## Example 1: generator-owned flow (recommended)
 
-A three-box pipeline with bound arrows and a fan-in, via the library.
-Bound arrows follow their shapes when a human drags them in the app.
+A three-box pipeline chain with bound arrows, via the library. Bound
+arrows follow their shapes when a human drags them in the app.
 
 ```python
 import sys; sys.path.insert(0, "<skill dir>/scripts")
@@ -20,7 +20,8 @@ ci  = box(E, 300, 80, 180, 70, "CI\n(checks)", 18, "#fff3bf")
 rel = box(E, 560, 80, 180, 70, "Release", 18, "#b2f2bb")
 arrow(E, start=src, end=ci, label="push")
 arrow(E, start=ci, end=rel, label="tag")
-# A grouping container (no label) and a free annotation arrow:
+# A decorative enclosure (draw-order only; for real grouping that moves
+# together in the app, use group(E, src, ci, rel) or frame()):
 box(E, 24, 60, 740, 110, None, 18, "transparent",
     stroke_style="dashed", stroke="#868e96")
 arrow(E, x=390, y=170, points=[[0, 0], [0, 40]])
