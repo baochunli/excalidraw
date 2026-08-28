@@ -1,12 +1,13 @@
 # Excalidraw, for humans and agents together
 
-A [Claude Code](https://claude.com/claude-code) skill for drawing
+A skill for drawing
 [Excalidraw](https://excalidraw.com) diagrams that both an agent and a
 human can work on — the agent through code and JSON, the human through
-the excalidraw.com canvas — without either destroying the other's work.
+the [excalidraw.com](https://excalidraw.com) canvas — without either destroying the other's work.
 
 The skill lives in [`excalidraw/`](excalidraw/): drop that directory into
-`~/.claude/skills/` (or symlink it) and Claude Code picks it up. It
+`~/.agents/skills/` (and symlink it in
+`~/.claude/skills/`) and your agent picks it up. It
 generates standard `.excalidraw` files, renders them headlessly to
 SVG/PDF so the agent can *see* its own output, and emits the full app
 boilerplate — including two-way arrow bindings — so files edit cleanly
@@ -96,8 +97,4 @@ additionally needs macOS with Swift; elsewhere you get the SVG.
 
 ## License
 
-MIT. The skill began from the Hermes Agent excalidraw skill and was
-substantially rebuilt: round-trip-grade two-way bindings, true
-ellipse/diamond arrow edge geometry, frame/group support with canonical
-ordering, a headless render-and-inspect loop, and a full-format
-reference.
+MIT.
