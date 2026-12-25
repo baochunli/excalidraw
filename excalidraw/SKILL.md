@@ -1,7 +1,7 @@
 ---
 name: excalidraw
 description: "Excalidraw JSON diagrams (arch, flow, seq), with clean lines by default."
-version: 1.2.0
+version: 1.3.0
 author: Hermes Agent
 license: MIT
 dependencies: []
@@ -177,6 +177,12 @@ then each shape immediately followed by its bound label, then its arrows.
 - `roughness`: **0**, clean single strokes, is the default of this skill
   (`excalidraw_lib.ROUGHNESS`); use it for every diagram unless the user
   asks for a hand-drawn look, which is **1** (the app's own default).
+- `customData.headAngle` on an arrow: the opening of its `triangle` heads in
+  degrees, which `render.sh` applies when `roughness` is 0. The library writes
+  `excalidraw_lib.HEAD_ANGLE`, **28** (narrow and pointed), to every arrow;
+  set it to another value, or to `None` for the app's own wide head (50).
+  A head stays at least three times as wide as its line.
+  The app keeps the field but always shows its own head on the canvas.
 - Minimum font sizes: 16 body/labels, 20 titles, 14 only for sparing
   secondary annotations. Minimum labeled-shape size ~120×60; keep 20–30px
   gaps between elements.

@@ -387,6 +387,64 @@ if (!elements.length) {
   console.error("error: no renderable elements in the file");
   process.exit(1);
 }
+// A "triangle" arrowhead has a fixed opening of 50 degrees, an outline
+// that rounds the tip, and a shaft that runs to the tip. An arrow with
+// customData.headAngle (degrees) and roughness 0 gets a head of the same
+// length with about that opening, no outline, and a shaft that ends inside the
+// base of the head, so the tip is a point.
+const NUM = "(-?[\\d.]+(?:e-?\\d+)?)";
+const TRIANGLE = new RegExp("^M" + [0, 1, 2, 3]
+  .map(() => NUM + " " + NUM).join(" L") + "$");
+const narrowHeads = (svg) => {
+  const angleOf = (el) => el.type === "arrow" && !el.roughness &&
+    [el.startArrowhead, el.endArrowhead].includes("triangle") &&
+    el.customData ? Number(el.customData.headAngle) : 0;
+  const linear = elements.filter((el) => ["arrow", "line", "draw"]
+    .includes(el.type));
+  if (!linear.some((el) => angleOf(el) > 0)) return;
+  // The exporter draws each linear element as one group, in this order.
+  const groups = [...svg.querySelectorAll('g[stroke-linecap="round"]')]
+    .filter((g) => !g.hasAttribute("transform"));
+  if (groups.length !== linear.length) {
+    console.error("warning: arrows and drawn groups do not match; " +
+      "headAngle is ignored");
+    return;
+  }
+  linear.forEach((el, i) => {
+    const angle = angleOf(el);
+    if (!(angle > 0 && angle < 180)) return;
+    const [body, ...heads] = groups[i].children;
+    const shaft = body.querySelector("path");
+    for (const head of heads) {
+      const [fill, outline] = head.querySelectorAll("path");
+      const m = TRIANGLE.exec((fill && fill.getAttribute("d")) || "");
+      if (!m || !outline || fill.getAttribute("stroke") !== "none" ||
+          fill.getAttribute("fill") !== outline.getAttribute("stroke")) {
+        continue;
+      }
+      const [tx, ty, ax, ay, bx, by] = m.slice(1, 7).map(Number);
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      const now = Math.hypot(ax - bx, ay - by) / 2;
+      // On a thick line or a short segment, still 3 times the line's width.
+      const k = Math.max(
+        Math.hypot(mx - tx, my - ty) * Math.tan(angle * Math.PI / 360),
+        Math.min(now, 1.5 * el.strokeWidth)) / now;
+      const at = (x, y) => x.toFixed(3) + " " + y.toFixed(3);
+      fill.setAttribute("d", "M" + at(tx, ty) +
+        " L" + at(mx + (ax - mx) * k, my + (ay - my) * k) +
+        " L" + at(mx + (bx - mx) * k, my + (by - my) * k) + " Z");
+      outline.remove();
+      const join = (all, lead, x, y) =>
+        Math.hypot(x - tx, y - ty) > 0.02 ? all
+          : lead + at(tx + (mx - tx) * 0.9, ty + (my - ty) * 0.9);
+      const pair = NUM + " " + NUM;
+      // The start of each stroke of the shaft, and its last point.
+      shaft.setAttribute("d", shaft.getAttribute("d")
+        .replace(new RegExp("(M)" + pair, "g"), join)
+        .replace(new RegExp("(, ?|L)" + pair + "(?= ?M|$)", "g"), join));
+    }
+  });
+};
 // The exporter catches per-element drawing exceptions internally and
 // logs them via console.error while continuing, which would publish a
 // silently incomplete preview; collect those logs and fail instead.
@@ -435,6 +493,7 @@ exportToSvg({
         mask.setAttribute(k, area.getAttribute(k));
       }
     }
+    narrowHeads(svg);
     const out = svg.outerHTML;
     // Non-finite geometry in any attribute means some element's math
     // failed (e.g. a crop without natural dimensions) — the preview

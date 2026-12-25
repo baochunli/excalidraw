@@ -27,6 +27,7 @@ the SVG->PDF conversion substitutes system fonts, and Helvetica is the
 one that survives it unchanged; the full code table (5 Excalifont,
 3 Cascadia code, ...) is in references/schema.md. ROUGHNESS: 0 = clean single
 strokes (the default here), 1 = sketchy strokes (the app's own default).
+HEAD_ANGLE: opening of triangle arrowheads in rendered files (narrow by default).
 """
 
 import json
@@ -48,6 +49,7 @@ LINE_HEIGHTS = {1: 1.25, 2: 1.15, 3: 1.2, 5: 1.25, 6: 1.35, 7: 1.15,
 def _line_height():
     return LINE_HEIGHTS.get(FONT_FAMILY, 1.25)
 ROUGHNESS = 0     # 0 clean single strokes | 1 sketchy (the app's default)
+HEAD_ANGLE = 28   # opening of head="triangle" in degrees; None: the app's 50
 UPDATED = 1724500000000
 _seq = 0
 _used = set()   # every element/group id seen or minted in this process
@@ -508,7 +510,8 @@ def arrow(elements, x=None, y=None, points=None, start=None, end=None,
     Bound arrows register two-way (startBinding/endBinding + the shapes'
     boundElements), so the app keeps them attached when a human drags a
     shape. Straight arrows only (focus/gap; never fixedPoint). Start and
-    end must be different shapes.
+    end must be different shapes. head: "arrow" (open), "triangle" (filled,
+    HEAD_ANGLE wide), another type of references/schema.md, or None.
     """
     _register(elements)
     if gap <= 0:
@@ -561,6 +564,8 @@ def arrow(elements, x=None, y=None, points=None, start=None, end=None,
                           if end else None),
               startArrowhead=None, endArrowhead=head,
               lastCommittedPoint=None, elbowed=False)
+    if HEAD_ANGLE:
+        a["customData"] = {"headAngle": HEAD_ANGLE}
     for shape in (start, end):
         if shape is not None:
             if shape.get("boundElements") is None:
