@@ -422,6 +422,19 @@ exportToSvg({
         "dropped during the exporter's restoration");
       process.exit(1);
     }
+    // A labelled arrow is drawn through a <mask> that leaves room for the
+    // label. The exporter omits maskUnits, so the mask covers the arrow's
+    // bounding box, which is empty for an exactly horizontal or vertical
+    // arrow without roughness: SVG then draws no shaft at all. Give each
+    // mask the extent of its own white rectangle, in user space.
+    for (const mask of svg.querySelectorAll("mask")) {
+      const area = mask.querySelector("rect");
+      if (!area) continue;
+      mask.setAttribute("maskUnits", "userSpaceOnUse");
+      for (const k of ["x", "y", "width", "height"]) {
+        mask.setAttribute(k, area.getAttribute(k));
+      }
+    }
     const out = svg.outerHTML;
     // Non-finite geometry in any attribute means some element's math
     // failed (e.g. a crop without natural dimensions) — the preview

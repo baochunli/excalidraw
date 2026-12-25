@@ -11,7 +11,6 @@ import excalidraw_lib as xl
 from excalidraw_lib import box, arrow, text, save
 
 xl.FONT_FAMILY = 2   # Helvetica: this diagram is rendered to PDF
-xl.ROUGHNESS = 0     # tight strokes for print
 
 E = []
 text(E, 240, 20, "Build Pipeline", 24)
@@ -44,7 +43,7 @@ a human saves from the app. Note the two-way bindings: the arrow's
     { "type": "rectangle", "id": "b1", "x": 100, "y": 100, "width": 200, "height": 80,
       "roundness": { "type": 3 }, "backgroundColor": "#a5d8ff", "fillStyle": "solid",
       "strokeColor": "#1e1e1e", "strokeWidth": 2, "strokeStyle": "solid",
-      "angle": 0, "roughness": 1, "opacity": 100, "groupIds": [], "frameId": null,
+      "angle": 0, "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null,
       "seed": 1001, "version": 1, "versionNonce": 2001, "isDeleted": false,
       "updated": 1724500000000, "link": null, "locked": false,
       "boundElements": [ { "id": "t1", "type": "text" }, { "id": "a1", "type": "arrow" } ] },
@@ -52,7 +51,7 @@ a human saves from the app. Note the two-way bindings: the arrow's
       "text": "Start", "originalText": "Start", "fontSize": 20, "fontFamily": 1,
       "strokeColor": "#1e1e1e", "textAlign": "center", "verticalAlign": "middle",
       "lineHeight": 1.25, "containerId": "b1", "autoResize": true,
-      "angle": 0, "roughness": 1, "opacity": 100, "groupIds": [], "frameId": null,
+      "angle": 0, "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null,
       "seed": 1002, "version": 1, "versionNonce": 2002, "isDeleted": false,
       "updated": 1724500000000, "link": null, "locked": false, "boundElements": [],
       "backgroundColor": "transparent", "fillStyle": "solid", "strokeWidth": 2,
@@ -60,7 +59,7 @@ a human saves from the app. Note the two-way bindings: the arrow's
     { "type": "rectangle", "id": "b2", "x": 450, "y": 100, "width": 200, "height": 80,
       "roundness": { "type": 3 }, "backgroundColor": "#b2f2bb", "fillStyle": "solid",
       "strokeColor": "#1e1e1e", "strokeWidth": 2, "strokeStyle": "solid",
-      "angle": 0, "roughness": 1, "opacity": 100, "groupIds": [], "frameId": null,
+      "angle": 0, "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null,
       "seed": 1003, "version": 1, "versionNonce": 2003, "isDeleted": false,
       "updated": 1724500000000, "link": null, "locked": false,
       "boundElements": [ { "id": "a1", "type": "arrow" } ] },
@@ -70,7 +69,7 @@ a human saves from the app. Note the two-way bindings: the arrow's
       "endBinding": { "elementId": "b2", "focus": 0, "gap": 4 },
       "lastCommittedPoint": null, "elbowed": false,
       "strokeColor": "#1e1e1e", "strokeWidth": 2, "strokeStyle": "solid",
-      "angle": 0, "roughness": 1, "opacity": 100, "groupIds": [], "frameId": null,
+      "angle": 0, "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null,
       "seed": 1004, "version": 1, "versionNonce": 2004, "isDeleted": false,
       "updated": 1724500000000, "link": null, "locked": false, "boundElements": [],
       "backgroundColor": "transparent", "fillStyle": "solid", "roundness": null }

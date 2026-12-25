@@ -1,7 +1,7 @@
 ---
 name: excalidraw
-description: "Hand-drawn Excalidraw JSON diagrams (arch, flow, seq)."
-version: 1.1.0
+description: "Excalidraw JSON diagrams (arch, flow, seq), with clean lines by default."
+version: 1.2.0
 author: Hermes Agent
 license: MIT
 dependencies: []
@@ -149,11 +149,14 @@ on the first drag; the library's `arrow(start=..., end=...)` computes
 all of this (including true ellipse/diamond edges).
 
 **Standalone text:** `x` is the LEFT edge. To centre at `cx`, use
-`x = cx - len(longest_line) * fontSize * 0.3` (widths are estimated at
-0.6 em per character; all-caps strings run wider — shorten them or leave
-slack). `textAlign` anchors glyphs within the element's `width` box (at
-0, width/2, or width) — since generated widths are estimates, prefer
-`left` and position via `x`.
+`x = cx - text_width(s, size) / 2` with the library's `text_width`: it has
+the real glyph widths of Helvetica (`FONT_FAMILY = 2`), and estimates 0.6 em
+per character for the other fonts, where all-caps strings run wider —
+shorten them or leave slack. `textAlign` anchors glyphs within the
+element's `width` box (at 0, width/2, or width) — where widths are
+estimates, prefer `left` and position via `x`. The library does not wrap
+labels: for Helvetica it warns when a label is wider than its shape; add
+`\n` or widen the shape.
 
 **Drawing order is z-order** (first = back). Emit background zones first,
 then each shape immediately followed by its bound label, then its arrows.
@@ -171,8 +174,9 @@ then each shape immediately followed by its bound label, then its arrows.
   the macOS PDF path renders them (Apple Color Emoji fallback), but
   non-mac SVG viewers and in-app rendering depend on each platform's
   emoji fonts.
-- `roughness`: **1** sketchy (app default), **0** tight single strokes —
-  prefer 0 for print. Module default: `excalidraw_lib.ROUGHNESS`.
+- `roughness`: **0**, clean single strokes, is the default of this skill
+  (`excalidraw_lib.ROUGHNESS`); use it for every diagram unless the user
+  asks for a hand-drawn look, which is **1** (the app's own default).
 - Minimum font sizes: 16 body/labels, 20 titles, 14 only for sparing
   secondary annotations. Minimum labeled-shape size ~120×60; keep 20–30px
   gaps between elements.

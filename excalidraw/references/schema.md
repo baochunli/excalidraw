@@ -27,7 +27,8 @@ edited into an existing file.
 
 `strokeColor`, `backgroundColor`, `fillStyle`, `strokeWidth` (1 thin, 2
 bold, 4 extra bold), `strokeStyle` (`solid` | `dashed` | `dotted`),
-`roughness` (0 architect/tight, 1 artist/default, 2 cartoonist),
+`roughness` (0 architect, clean lines and what this skill writes; 1 artist, the
+app's default; 2 cartoonist),
 `opacity` (0–100), `angle` (radians, rotation about the element centre),
 `groupIds`, `frameId`, `boundElements` (NULLABLE: the app writes `null`
 on fresh elements; the library's `load()` reconstructs the two-way list

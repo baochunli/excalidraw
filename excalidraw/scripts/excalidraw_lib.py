@@ -25,14 +25,15 @@ excalidraw.com). Set excalidraw_lib.FONT_FAMILY = 2 (Helvetica) when the
 deliverable is a PDF: the headless SVG embeds the app's own fonts, but
 the SVG->PDF conversion substitutes system fonts, and Helvetica is the
 one that survives it unchanged; the full code table (5 Excalifont,
-3 Cascadia code, ...) is in references/schema.md. ROUGHNESS: 1 = sketchy strokes
-(app default), 0 = tight single strokes (better for print).
+3 Cascadia code, ...) is in references/schema.md. ROUGHNESS: 0 = clean single
+strokes (the default here), 1 = sketchy strokes (the app's own default).
 """
 
 import json
 import math
 import os
 import random
+import sys
 import tempfile
 import time
 
@@ -46,7 +47,7 @@ LINE_HEIGHTS = {1: 1.25, 2: 1.15, 3: 1.2, 5: 1.25, 6: 1.35, 7: 1.15,
 
 def _line_height():
     return LINE_HEIGHTS.get(FONT_FAMILY, 1.25)
-ROUGHNESS = 1     # 1 sketchy | 0 tight
+ROUGHNESS = 0     # 0 clean single strokes | 1 sketchy (the app's default)
 UPDATED = 1724500000000
 _seq = 0
 _used = set()   # every element/group id seen or minted in this process
@@ -131,10 +132,35 @@ def _norm_points(x, y, points):
     return x, y, points
 
 
+# Helvetica advance widths (AFM, 1/1000 em); other glyphs count 0.6 em.
+_HELVETICA = {" ": 278, "!": 278, '"': 355, "%": 889, "&": 667, "'": 191,
+              "(": 333, ")": 333, "*": 389, "+": 584, ",": 278, "-": 333,
+              ".": 278, "/": 278, ":": 278, ";": 278, "<": 584, "=": 584,
+              ">": 584, "@": 1015, "[": 278, "\\": 278, "]": 278, "_": 556,
+              "{": 334, "|": 260, "}": 334, "\u2013": 556, "\u2014": 1000,
+              "\u2192": 1000, "\u2190": 1000, "\u2026": 1000, "\u00d7": 584}
+_HELVETICA.update(dict.fromkeys("0123456789$#?", 556))
+_HELVETICA.update(zip("abcdefghijklmnopqrstuvwxyz", (
+    556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833,
+    556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500)))
+_HELVETICA.update(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
+    667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833,
+    722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611)))
+
+
+def text_width(s, size):
+    """Width in px of the longest line: the real advance widths for
+    Helvetica (FONT_FAMILY 2), an estimate of 0.6 em/char otherwise. To
+    centre standalone text at cx, pass x = cx - text_width(s, size) / 2."""
+    known = _HELVETICA if FONT_FAMILY == 2 else {}
+    return max(sum(known.get(ch, 600) for ch in ln)
+               for ln in s.split("\n")) * size / 1000
+
+
 def _text_bounds(s, size):
-    "Estimated bounds (0.6 em/char, family line height); multiline-aware."
+    "Bounds from text_width and the family line height; multiline-aware."
     lines = s.split("\n")
-    w = round(max(max(len(ln) for ln in lines), 1) * size * 0.6)
+    w = max(math.ceil(text_width(s, size)), 1)
     h = round(len(lines) * size * _line_height())
     return w, h
 
@@ -175,7 +201,13 @@ def _shape(kind, elements, x, y, w, h, label, size, bg, stroke_style, stroke):
               strokeStyle=stroke_style, strokeColor=stroke)
     elements.append(r)
     if label:
-        th = _text_bounds(label, size)[1]
+        tw, th = _text_bounds(label, size)
+        # The label is not wrapped here. Only Helvetica widths are exact
+        # enough for a warning.
+        if FONT_FAMILY == 2 and tw > w:
+            print(f"warning: label {label!r} is {tw} px wide, its {kind} "
+                  f"{w} px; add a line break or widen the shape",
+                  file=sys.stderr)
         t = _base("text", x + 8, y + (h - th) / 2, w - 16, th,
                   roundness=None,
                   text=label, originalText=label, fontSize=size,
@@ -553,8 +585,8 @@ def arrow(elements, x=None, y=None, points=None, start=None, end=None,
 
 def text(elements, x, y, s, size=20, colour="#1e1e1e", align="left"):
     """Standalone text (multiline via \\n). x is the LEFT edge; to centre
-    at cx, pass x = cx - len(longest_line) * size * 0.3. Widths are
-    estimates (0.6 em/char): all-caps strings can run wider."""
+    at cx, pass x = cx - text_width(s, size) / 2 (exact for Helvetica, an
+    estimate for the other fonts)."""
     if s == "":
         raise ValueError("text cannot be empty (the app deletes empty "
                          "text elements on load)")
